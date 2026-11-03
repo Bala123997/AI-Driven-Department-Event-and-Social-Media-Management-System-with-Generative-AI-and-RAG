@@ -10,7 +10,7 @@
   "scripts": {
     "dev": "vite dev",
     "api": "node api/server.js",
-    "start": "node start-all.js",
+    "start": "node .output/server/index.mjs",
     "start-all": "node start-all.js",
     "db:seed-users": "node database/seed-users.js",
     "chroma:sync": "node scripts/sync-chroma-index.js",
