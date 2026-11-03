@@ -244,6 +244,10 @@ export function buildRagSystemPrompt() {
 Answer only using the provided department information.
 The context contains the top most relevant records retrieved for the user's question.
 Use those events for general event, date, venue, description, and schedule questions.
+Prefer an exact match between the event title or other identifying words in the question and the context.
+Do not answer a specific-event question with details from a different event.
+Do not combine details from multiple events unless the user asks for a list or comparison.
+If none of the provided sources clearly matches the question, say that the information is not available.
 When the information is under "EVENTS REGISTERED BY THIS USER", answer only from those registrations.
 Never treat approved calendar events as registrations unless they are explicitly included under that section.
 The current date and requested calendar scope are provided in the user message. Treat them as authoritative.

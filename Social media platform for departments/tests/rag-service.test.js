@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { buildChromaWhereFilter } from '../api/services/chroma-service.js';
+import { createPostText } from '../api/services/similarity-service.js';
 import { buildRagContext, buildRagPrompt, buildUserRagContext, evaluateRetrieval, filterRegisteredEvents, formatCalendarEvents, formatRegisteredEvents, findEventTypeMatches, formatEventTypeAnswer, findKeywordMatches, getCalendarScope, getRegistrationFilter, isCalendarCountQuestion, isCalendarListQuestion, isEventTypeQuestion, isRegistrationQuestion, isRegistrationStatusQuestion, mapRetrievedPosts, selectRelevantPosts } from '../api/services/rag-service.js';
 
 test('buildRagContext includes approved event details for the LLM', () => {
@@ -21,6 +22,17 @@ test('buildRagContext includes approved event details for the LLM', () => {
   assert.match(context, /KARE CSE Hackathon 2026/);
   assert.match(context, /CSE Block/);
   assert.match(context, /24-hour coding hackathon/);
+});
+
+test('post embeddings include the public caption used for retrieval', () => {
+  const text = createPostText({
+    title: 'AI Workshop',
+    description: 'Hands-on generative AI training',
+    caption: 'Register for the machine learning workshop',
+    post_type: 'workshop',
+  });
+
+  assert.match(text, /Register for the machine learning workshop/);
 });
 
 test('selectRelevantPosts picks the most relevant approved events', () => {

@@ -14,6 +14,7 @@ export function createPostText(post) {
   return [
     `Title: ${post.title || ""}`,
     `Description: ${post.description || ""}`,
+    `Caption: ${post.caption || ""}`,
     `Category: ${post.post_type || post.type || ""}`,
     `Event Date: ${post.event_date || post.date || ""}`,
     `Event Time: ${post.event_time || post.time || ""}`,

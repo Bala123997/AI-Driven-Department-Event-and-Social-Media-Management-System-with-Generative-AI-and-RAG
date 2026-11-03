@@ -98,7 +98,7 @@ export async function retrieveRelevantPostIds(questionEmbedding, scope, limit = 
 export async function syncApprovedPostsToChroma(database) {
   const collection = await getCollection();
   const [posts] = await database.query(
-    `SELECT post_id, title, post_type, description, event_date, event_time, venue, status,
+    `SELECT post_id, title, post_type, description, caption, event_date, event_time, venue, status,
             ai_embedding, ai_embedding_model
        FROM posts
       WHERE status IN ('approved', 'scheduled', 'published')

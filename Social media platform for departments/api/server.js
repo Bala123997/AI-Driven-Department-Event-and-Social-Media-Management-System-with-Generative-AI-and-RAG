@@ -306,7 +306,7 @@ async function storePostEmbedding(postId, post) {
 async function syncPostVector(postId) {
   try {
     const [posts] = await pool.query(
-      `SELECT post_id, title, post_type, description, event_date, event_time, venue, status,
+      `SELECT post_id, title, post_type, description, caption, event_date, event_time, venue, status,
               ai_embedding, ai_embedding_model
          FROM posts WHERE post_id = ? LIMIT 1`,
       [postId],
@@ -450,7 +450,7 @@ async function handleRequest(request, response) {
     if (isRegistrationStatusQuestion(question)) {
       if (!userId) return sendJson(response, 400, { error: "A valid General User is required to check registrations." });
       const [registeredEvents] = await pool.query(
-        `SELECT p.post_id, p.title, p.post_type, p.description, p.event_date, p.event_time, p.venue,
+        `SELECT p.post_id, p.title, p.post_type, p.description, p.caption, p.event_date, p.event_time, p.venue,
                 p.ai_embedding, p.ai_embedding_model
            FROM event_registrations er
            JOIN posts p ON p.post_id = er.post_id
@@ -487,7 +487,7 @@ async function handleRequest(request, response) {
     }
 
     const [rows] = await pool.query(
-      `SELECT post_id, title, post_type, description, event_date, event_time, venue,
+      `SELECT post_id, title, post_type, description, caption, event_date, event_time, venue,
               ai_embedding, ai_embedding_model
          FROM posts
         WHERE status IN ('approved', 'scheduled', 'published')

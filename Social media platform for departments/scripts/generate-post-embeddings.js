@@ -12,7 +12,7 @@ const pool = mysql.createPool({
 
 try {
   const [posts] = await pool.query(
-    `SELECT post_id, title, post_type, description, event_date, event_time, venue
+    `SELECT post_id, title, post_type, description, caption, event_date, event_time, venue
        FROM posts
       WHERE status IN ('pending', 'approved', 'scheduled', 'published')
         AND (ai_embedding IS NULL OR ai_embedding_model <> ?)
