@@ -1,5 +1,5 @@
-CREATE DATABASE IF NOT EXISTS kare_cse_social;
-USE kare_cse_social;
+CREATE DATABASE IF NOT EXISTS defaultdb;
+USE defaultdb;
 
 CREATE TABLE roles (
     role_id TINYINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
@@ -236,4 +236,3 @@ CREATE TABLE audit_logs (
     INDEX idx_audit_entity (entity_type, entity_id),
     INDEX idx_audit_created (created_at)
 );
-
