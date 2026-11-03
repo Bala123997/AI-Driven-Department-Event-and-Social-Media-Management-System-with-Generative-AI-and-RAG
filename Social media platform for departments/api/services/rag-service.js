@@ -190,19 +190,27 @@ export function findKeywordMatches(question, posts) {
     .map((item) => item.post);
 }
 
-export function selectRelevantPosts(questionEmbedding, posts, limit = 5) {
+export function selectRelevantPosts(questionEmbedding, posts, limit = 5, question = "") {
   if (!Array.isArray(questionEmbedding) || !questionEmbedding.length || !Array.isArray(posts) || !posts.length) {
     return [];
   }
+
+  const questionWords = new Set(
+    String(question).toLowerCase().match(/[a-z0-9]+/g)?.filter((word) => word.length > 2 && !["what", "which", "when", "where", "about", "tell", "please"].includes(word)) || [],
+  );
 
   return posts
     .map((post) => {
       const embedding = parseEmbedding(post.ai_embedding);
       const similarity = embedding ? cosineSimilarity(questionEmbedding, embedding) : 0;
-      return { ...post, similarity };
+      const titleWords = new Set(String(post.title || "").toLowerCase().match(/[a-z0-9]+/g)?.filter((word) => word.length > 2) || []);
+      const titleMatches = [...questionWords].filter((word) => titleWords.has(word)).length;
+      const titleScore = questionWords.size ? titleMatches / questionWords.size : 0;
+      const lexicalSimilarity = titleScore > 0 ? Math.min(1, 0.65 + titleScore * 0.35) : 0;
+      return { ...post, similarity, hybridSimilarity: similarity * 0.7 + lexicalSimilarity * 0.3 };
     })
-    .filter((post) => Number.isFinite(post.similarity) && post.similarity > 0.05)
-    .sort((a, b) => b.similarity - a.similarity)
+    .filter((post) => Number.isFinite(post.similarity) && post.hybridSimilarity > 0.05)
+    .sort((a, b) => b.hybridSimilarity - a.hybridSimilarity)
     .slice(0, limit);
 }
 

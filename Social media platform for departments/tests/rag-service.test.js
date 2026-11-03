@@ -49,6 +49,20 @@ test('selectRelevantPosts picks the most relevant approved events', () => {
   assert.equal(matches.length, 2);
 });
 
+test('selectRelevantPosts boosts an exact event title match over unrelated semantic matches', () => {
+  const matches = selectRelevantPosts(
+    [1, 0, 0, 0],
+    [
+      { title: 'General AI Workshop', ai_embedding: [0.9, 0.1, 0, 0] },
+      { title: 'Cyber Security Hackathon', ai_embedding: [0.99, 0, 0, 0] },
+    ],
+    1,
+    'What is the venue for Cyber Security Hackathon?',
+  );
+
+  assert.equal(matches[0].title, 'Cyber Security Hackathon');
+});
+
 test('RAG context can only use Chroma results that remain in the approved SQL result set', () => {
   const approvedPosts = [
     { post_id: 11, title: 'AI Workshop' },

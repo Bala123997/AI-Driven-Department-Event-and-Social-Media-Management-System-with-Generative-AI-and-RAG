@@ -471,7 +471,7 @@ async function handleRequest(request, response) {
           if (!embedding) embedding = await generateEmbedding(createPostText(event));
           return { ...event, ai_embedding: embedding };
       }));
-      const relevantPosts = selectRelevantPosts(questionEmbedding, eventsWithEmbeddings, RAG_TOP_K);
+      const relevantPosts = selectRelevantPosts(questionEmbedding, eventsWithEmbeddings, RAG_TOP_K, question);
       if (!relevantPosts.length) {
           return sendJson(response, 200, { success: true, answer: "You are not registered for any events matching that question." });
       }
@@ -508,7 +508,15 @@ async function handleRequest(request, response) {
       let relevantPosts;
       try {
         const retrievedIds = await retrieveRelevantPostIds(questionEmbedding, scope, Math.min(RAG_TOP_K, rows.length));
-        relevantPosts = mapRetrievedPosts(retrievedIds, rows);
+        relevantPosts = selectRelevantPosts(
+          questionEmbedding,
+          mapRetrievedPosts(retrievedIds, rows).map((post) => {
+            const embedding = post.ai_embedding_model === EMBEDDING_MODEL ? parseEmbedding(post.ai_embedding) : null;
+            return { ...post, ai_embedding: embedding };
+          }),
+          RAG_TOP_K,
+          question,
+        );
       } catch (chromaError) {
         if (chromaError.code !== "CHROMA_UNAVAILABLE") throw chromaError;
         const postsWithEmbeddings = await Promise.all(rows.map(async (post) => {
@@ -516,7 +524,7 @@ async function handleRequest(request, response) {
           if (!embedding) embedding = await generateEmbedding(createPostText(post));
           return { ...post, ai_embedding: embedding };
         }));
-        relevantPosts = selectRelevantPosts(questionEmbedding, postsWithEmbeddings, RAG_TOP_K);
+        relevantPosts = selectRelevantPosts(questionEmbedding, postsWithEmbeddings, RAG_TOP_K, question);
       }
       if (!relevantPosts.length) {
         return sendJson(response, 200, {
