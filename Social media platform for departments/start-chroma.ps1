@@ -24,4 +24,4 @@ if (-not (Test-Path $ChromaExecutable)) {
 }
 
 Write-Host "Starting ChromaDB at http://127.0.0.1:8000; persistent data: $DataPath"
-& $ChromaExecutable run --path $DataPath --host 127.0.0.1 --port 8000
+& $ChromaExecutable @("run", "--path", $DataPath, "--host", "127.0.0.1", "--port", "8000")

@@ -116,6 +116,14 @@ function getSafeGoogleFrontendUrl(value) {
 }
 
 async function syncRegistrationToGoogle({ registrationId, userId, post }) {
+  const [[existingRegistration]] = await pool.execute(
+    "SELECT google_calendar_event_id, calendar_sync_status FROM event_registrations WHERE registration_id = ? LIMIT 1",
+    [registrationId],
+  );
+  if (existingRegistration?.calendar_sync_status === "synced" && existingRegistration.google_calendar_event_id) {
+    return { status: "synced", eventId: existingRegistration.google_calendar_event_id };
+  }
+
   const [[connection]] = await pool.execute(
     "SELECT * FROM google_calendar_connections WHERE user_id = ? LIMIT 1",
     [userId],
@@ -132,10 +140,17 @@ async function syncRegistrationToGoogle({ registrationId, userId, post }) {
       expiry_date: connection.token_expires_at ? new Date(connection.token_expires_at).getTime() : undefined,
     });
     const calendar = google.calendar({ version: "v3", auth: oauthClient });
-    const start = `${post.event_date}T${post.event_time || "10:00:00"}`;
-    const endDate = new Date(`${post.event_date}T${post.event_time || "10:00:00"}Z`);
-    endDate.setHours(endDate.getHours() + 1);
-    const end = `${endDate.toISOString().slice(0, 10)}T${endDate.toISOString().slice(11, 19)}`;
+    const eventDate = String(post.event_date || "").slice(0, 10);
+    const eventTime = String(post.event_time || "10:00:00").slice(0, 8);
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(eventDate) || !/^\d{2}:\d{2}:\d{2}$/.test(eventTime)) {
+      throw new Error("The event date or time is invalid.");
+    }
+    const [year, month, day] = eventDate.split("-").map(Number);
+    const [hours, minutes, seconds] = eventTime.split(":").map(Number);
+    const endWallClock = new Date(Date.UTC(year, month - 1, day, hours + 1, minutes, seconds));
+    const pad = (value) => String(value).padStart(2, "0");
+    const end = `${endWallClock.getUTCFullYear()}-${pad(endWallClock.getUTCMonth() + 1)}-${pad(endWallClock.getUTCDate())}T${pad(endWallClock.getUTCHours())}:${pad(endWallClock.getUTCMinutes())}:${pad(endWallClock.getUTCSeconds())}`;
+    const start = `${eventDate}T${eventTime}`;
     const result = await calendar.events.insert({
       calendarId: "primary",
       requestBody: {
@@ -256,6 +271,18 @@ async function ensureSchemaCompatibility() {
        UNIQUE KEY uq_google_calendar_subject (google_subject)
      )`,
   );
+  await pool.execute(
+    `CREATE TABLE IF NOT EXISTS audit_logs (
+       audit_id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+       user_id BIGINT UNSIGNED NULL,
+       action_name VARCHAR(100) NOT NULL,
+       entity_type VARCHAR(50) NOT NULL,
+       entity_id BIGINT UNSIGNED NULL,
+       details JSON NULL,
+       created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+       INDEX idx_audit_created (created_at)
+     )`,
+  );
 }
 
 function sendJson(response, status, body) {
@@ -269,7 +296,11 @@ function sendJson(response, status, body) {
 }
 
 async function removeExpiredEvents() {
-  // Keep historical posts and calendar events available for users.
+  // Posts remain as historical workflow records; remove only their active calendar entries.
+  await pool.execute(
+    `DELETE FROM calendar_events
+      WHERE event_date < CURDATE()`,
+  );
 }
 
 async function readJson(request) {
@@ -382,7 +413,9 @@ async function handleRequest(request, response) {
     const [previousPosts] = await pool.query(
       `SELECT post_id, title, event_date, ai_embedding
          FROM posts
-        WHERE status IN ('pending', 'approved', 'scheduled', 'published')
+        WHERE status IN ('approved', 'scheduled')
+          AND event_date >= CURDATE()
+          AND ai_embedding IS NOT NULL
         ORDER BY event_date ASC, event_time ASC`,
     );
     const matches = previousPosts
@@ -602,6 +635,24 @@ async function handleRequest(request, response) {
           tokens.scope || GOOGLE_SCOPES.join(" "),
         ],
       );
+      const [registrationsToSync] = await pool.execute(
+       `SELECT er.registration_id, p.post_id, p.title, p.description,
+               DATE_FORMAT(p.event_date, '%Y-%m-%d') AS event_date,
+               TIME_FORMAT(p.event_time, '%H:%i:%s') AS event_time, p.venue
+          FROM event_registrations er
+          JOIN posts p ON p.post_id = er.post_id
+         WHERE er.user_id = ?
+           AND (er.calendar_sync_status IS NULL OR er.calendar_sync_status <> 'synced' OR er.google_calendar_event_id IS NULL)
+           AND p.event_date >= CURDATE()`,
+       [userId],
+      );
+      for (const registration of registrationsToSync) {
+       await syncRegistrationToGoogle({
+         registrationId: registration.registration_id,
+         userId,
+         post: registration,
+       });
+      }
       const separator = state.frontendUrl.includes("?") ? "&" : "?";
       return redirect(response, `${state.frontendUrl}${separator}googleCalendar=connected`);
     } catch (error) {
@@ -741,12 +792,16 @@ async function handleRequest(request, response) {
     const [departments] = await pool.execute("SELECT department_id FROM departments WHERE department_code = ? LIMIT 1", [departmentCode]);
     if (!roles.length || !departments.length) return sendJson(response, 400, { error: "The selected role or department is not configured." });
     const passwordHash = await bcrypt.hash(password, 10);
-    await pool.execute(
+    const [createdUser] = await pool.execute(
       `INSERT INTO users (department_id, role_id, full_name, email, password_hash, status)
        VALUES (?, ?, ?, ?, ?, 'active')`,
       [departments[0].department_id, roles[0].role_id, name, email, passwordHash],
     );
-    return sendJson(response, 201, { message: "User account created." });
+    await pool.execute(
+      "INSERT INTO audit_logs (user_id, action_name, entity_type, entity_id, details) VALUES (?, 'USER_CREATED', 'user', ?, ?)",
+      [Number(body.adminUserId || 0) || null, createdUser.insertId, JSON.stringify({ message: `New user "${name}" added by Admin` })],
+    );
+    return sendJson(response, 201, { message: "User account created.", userId: createdUser.insertId });
   }
 
   if (request.method === "GET" && url.pathname === "/api/users") {
@@ -757,6 +812,38 @@ async function handleRequest(request, response) {
          JOIN roles r ON r.role_id = u.role_id
          LEFT JOIN departments d ON d.department_id = u.department_id
         ORDER BY u.user_id DESC`,
+    );
+    return sendJson(response, 200, rows);
+  }
+
+  if (request.method === "GET" && url.pathname === "/api/activity") {
+    const [rows] = await pool.query(
+      `SELECT action_name, entity_type, entity_id, details, created_at
+         FROM audit_logs
+        ORDER BY created_at DESC, audit_id DESC
+        LIMIT 12`,
+    );
+    return sendJson(response, 200, rows.map((row) => {
+      let details = row.details;
+      if (typeof details === "string") {
+        try { details = JSON.parse(details); } catch { details = {}; }
+      }
+      return { action_name: row.action_name, message: details && details.message ? details.message : row.action_name, created_at: row.created_at };
+    }));
+  }
+
+  if (request.method === "GET" && url.pathname === "/api/departments") {
+    const [rows] = await pool.query(
+      `SELECT d.department_id, d.department_code, d.department_name, d.status,
+              COUNT(DISTINCT CASE WHEN r.role_name = 'Student Coordinator' THEN u.user_id END) AS coordinators,
+              GROUP_CONCAT(DISTINCT CASE WHEN r.role_name = 'Faculty' THEN u.full_name END SEPARATOR ', ') AS faculty_in_charge,
+              COUNT(DISTINCT p.post_id) AS posts
+         FROM departments d
+         LEFT JOIN users u ON u.department_id = d.department_id
+         LEFT JOIN roles r ON r.role_id = u.role_id
+         LEFT JOIN posts p ON p.department_id = d.department_id
+        GROUP BY d.department_id, d.department_code, d.department_name, d.status
+        ORDER BY d.department_name`,
     );
     return sendJson(response, 200, rows);
   }
@@ -781,16 +868,26 @@ async function handleRequest(request, response) {
     const connection = await pool.getConnection();
     try {
       await connection.beginTransaction();
-      const [usersToDelete] = await connection.execute("SELECT user_id FROM users WHERE user_id = ? LIMIT 1", [userId]);
+      const [usersToDelete] = await connection.execute(
+        `SELECT u.user_id, u.full_name
+           FROM users u
+          WHERE u.user_id = ? LIMIT 1`,
+        [userId],
+      );
       if (!usersToDelete.length) {
         await connection.rollback();
         return sendJson(response, 404, { error: "User not found." });
       }
+      const deletedUserName = usersToDelete[0].full_name;
       await connection.execute("DELETE FROM calendar_events WHERE created_by = ?", [userId]);
       await connection.execute("DELETE FROM post_approvals WHERE reviewer_id = ?", [userId]);
       await connection.execute("DELETE FROM posts WHERE created_by = ?", [userId]);
       const [result] = await connection.execute("DELETE FROM users WHERE user_id = ?", [userId]);
       await connection.commit();
+      await pool.execute(
+        "INSERT INTO audit_logs (user_id, action_name, entity_type, entity_id, details) VALUES (?, 'USER_DELETED', 'user', ?, ?)",
+        [adminUserId, userId, JSON.stringify({ message: `User "${deletedUserName}" deleted by Admin` })],
+      );
       return sendJson(response, 200, { message: "User deleted.", deleted: result.affectedRows || 0 });
     } catch (error) {
       await connection.rollback();
@@ -808,6 +905,10 @@ async function handleRequest(request, response) {
     if (!["approved", "rejected"].includes(decision) || !reviewerId) {
       return sendJson(response, 400, { error: "A valid decision and reviewer are required." });
     }
+    const rejectionReason = decision === "rejected" ? String(body.reason || "").trim() : "";
+    if (decision === "rejected" && !rejectionReason) {
+      return sendJson(response, 400, { error: "A rejection reason is required." });
+    }
     const postId = Number(decisionMatch[1]);
     const [posts] = await pool.execute(
       "SELECT post_id, department_id, created_by, title, event_date, event_time, venue FROM posts WHERE post_id = ? LIMIT 1",
@@ -823,12 +924,12 @@ async function handleRequest(request, response) {
             SET status = ?, rejection_reason = ?, approved_at = CASE WHEN ? = 'approved' THEN NOW() ELSE approved_at END,
                 updated_at = NOW()
           WHERE post_id = ?`,
-        [decision, decision === "rejected" ? String(body.reason || "Needs revision as per faculty review.") : null, decision, postId],
+        [decision, decision === "rejected" ? rejectionReason : null, decision, postId],
       );
       await connection.execute(
         `INSERT INTO post_approvals (post_id, reviewer_id, decision, comments, reviewed_at)
          VALUES (?, ?, ?, ?, NOW())`,
-        [postId, reviewerId, decision, body.reason || null],
+        [postId, reviewerId, decision, decision === "rejected" ? rejectionReason : null],
       );
       if (decision === "approved" && post.event_date) {
         await connection.execute(
@@ -839,7 +940,7 @@ async function handleRequest(request, response) {
           [post.department_id, postId, post.created_by, post.title, post.event_date, post.event_time, post.venue],
         );
       }
-      const decisionReason = decision === "rejected" ? String(body.reason || "Needs revision as per faculty review.") : null;
+      const decisionReason = decision === "rejected" ? rejectionReason : null;
       if (decision === "approved") {
         await dispatchNotification({
           database: connection,
@@ -1080,16 +1181,16 @@ async function handleRequest(request, response) {
     const [summaryRows] = await pool.query(
       `SELECT
          (SELECT COUNT(*) FROM post_likes pl JOIN posts lp ON lp.post_id = pl.post_id
-           WHERE lp.status IN ('approved', 'scheduled', 'published')) AS total_likes,
+           WHERE lp.status IN ('approved', 'scheduled', 'published') AND lp.event_date >= CURDATE()) AS total_likes,
          (SELECT COUNT(*) FROM users u JOIN roles r ON r.role_id = u.role_id
            WHERE r.role_name = 'General User' AND u.status = 'active') AS general_users,
-         (SELECT COUNT(*) FROM posts WHERE status IN ('approved', 'scheduled', 'published')) AS published_posts`,
+         (SELECT COUNT(*) FROM posts WHERE status IN ('approved', 'scheduled', 'published') AND event_date >= CURDATE()) AS published_posts`,
     );
     const [postRows] = await pool.query(
       `SELECT p.post_id AS id, p.title, p.post_type AS type, COUNT(pl.user_id) AS likes,
               ${userId ? "MAX(CASE WHEN pl.user_id = ? THEN 1 ELSE 0 END)" : "0"} AS liked
          FROM posts p LEFT JOIN post_likes pl ON pl.post_id = p.post_id
-        WHERE p.status IN ('approved', 'scheduled', 'published')
+        WHERE p.status IN ('approved', 'scheduled', 'published') AND p.event_date >= CURDATE()
         GROUP BY p.post_id, p.title, p.post_type
         ORDER BY likes DESC, p.updated_at DESC`,
       userId ? [userId] : [],
@@ -1141,7 +1242,7 @@ async function handleRequest(request, response) {
               (SELECT pa.decision FROM post_approvals pa WHERE pa.post_id = p.post_id ORDER BY pa.reviewed_at DESC, pa.approval_id DESC LIMIT 1) AS approval_decision
          FROM posts p
          JOIN users u ON u.user_id = p.created_by
-        WHERE ${workflow ? "1 = 1" : "p.status IN ('approved', 'scheduled', 'published') AND p.event_date >= CURDATE()"}
+        WHERE ${workflow ? "1 = 1" : "p.status IN ('approved', 'scheduled', 'published')"}
         ORDER BY p.event_date ASC, p.event_time ASC`,
       userId ? [userId] : [],
     );
@@ -1153,7 +1254,7 @@ async function handleRequest(request, response) {
       `SELECT calendar_event_id AS id, event_title AS title, event_date AS date,
               event_time AS time, venue, status
          FROM calendar_events
-        WHERE status IN ('scheduled', 'approved')
+        WHERE status IN ('scheduled', 'approved') AND event_date >= CURDATE()
         ORDER BY event_date ASC, event_time ASC`,
     );
     return sendJson(response, 200, rows);

@@ -66,6 +66,16 @@ function badge(status) {
   return '<span class="badge ' + status + '">' + map[status] + "</span>";
 }
 function countBy(status) { return posts.filter(function (p) { return p.status === status; }).length; }
+function countActiveBy(status) { return posts.filter(function (p) { return p.status === status && isCalendarEvent(p); }).length; }
+function postsForCurrentCoordinator() {
+  if (!currentUser) return [];
+  return posts.filter(function (p) {
+    if (p.createdBy !== undefined && p.createdBy !== null && p.createdBy !== "") {
+      return String(p.createdBy) === String(currentUser.id);
+    }
+    return !!currentUser.name && p.author === currentUser.name;
+  });
+}
 function isPublicEvent(p) { return p.status === "approved" || p.status === "scheduled"; }
 function calendarDateWindow() {
   var start = new Date(calendarNow.getFullYear(), calendarNow.getMonth(), calendarNow.getDate());
@@ -78,12 +88,16 @@ function isCalendarEvent(p) {
 }
 async function loadCalendarWindow() {
   try {
-    var response = await fetch(API_BASE + "/api/calendar-window");
+    var response = await fetch(API_BASE + "/api/calendar-window", { cache: "no-store" });
     var result = await response.json();
     if (!response.ok || !result.currentDate) throw new Error("Calendar date unavailable.");
     var parts = String(result.currentDate).slice(0, 10).split("-").map(Number);
     if (parts.length === 3 && parts.every(function (part) { return Number.isFinite(part); })) {
-      calendarNow = new Date(parts[0], parts[1] - 1, parts[2]);
+      var serverToday = new Date(parts[0], parts[1] - 1, parts[2]);
+      var browserToday = new Date();
+      browserToday = new Date(browserToday.getFullYear(), browserToday.getMonth(), browserToday.getDate());
+      // Use the later date if the browser and database are on different sides of midnight.
+      calendarNow = serverToday > browserToday ? serverToday : browserToday;
     }
   } catch (error) {
     calendarNow = new Date();
@@ -192,7 +206,11 @@ async function doLogin(e) {
     await loadGoogleCalendarStatus();
   }
   if (["faculty", "coordinator", "admin"].includes(role)) await loadWorkflowPosts();
-  if (role === "admin") await loadUsers();
+  if (role === "admin") {
+    await loadUsers();
+    await loadDepartments();
+    await loadActivity();
+  }
   await loadAnalytics();
   await loadNotifications();
   $("#screen-login").classList.remove("active");
@@ -291,7 +309,11 @@ async function restoreStoredLogin() {
       await loadGoogleCalendarStatus();
     }
     if (["faculty", "coordinator", "admin"].includes(storedRole)) await loadWorkflowPosts();
-    if (storedRole === "admin") await loadUsers();
+    if (storedRole === "admin") {
+      await loadUsers();
+      await loadDepartments();
+      await loadActivity();
+    }
     await loadAnalytics();
     await loadNotifications();
     $("#screen-login").classList.remove("active");
@@ -319,7 +341,7 @@ var NAV = {
     ["templates", "▤", "Templates"], ["analytics", "▥", "Analytics"], ["notifications", "○", "Notifications"]
   ],
   admin: [
-    ["dashboard", "⌂", "Dashboard"], ["users", "♙", "Users"],
+    ["dashboard", "⌂", "Dashboard"], ["users", "♙", "Users"], ["departments", "▦", "Departments"],
     ["allposts", "▣", "All Posts"], ["calendar", "▣", "Calendar"],
     ["analytics", "▥", "Analytics"], ["notifications", "○", "Notifications"]
   ],
@@ -339,7 +361,9 @@ function buildShell(role) {
   NAV[role].forEach(function (item, i) {
     var b = document.createElement("button");
     b.className = "nav-item" + (i === 0 ? " active" : "");
-    b.innerHTML = "<span>" + item[1] + "</span><span>" + item[2] + "</span>";
+    b.dataset.page = item[0];
+    b.innerHTML = "<span>" + item[1] + "</span><span>" + item[2] + "</span>" +
+      (role === "coordinator" && item[0] === "rejected" ? '<span class="nav-count" id="cRejectedNavCount">0</span>' : "");
     b.onclick = function () { go(item[0], b); };
     nav.appendChild(b);
   });
@@ -533,7 +557,7 @@ function renderNotifications() {
 
 async function loadPublicPosts() {
   try {
-    var response = await fetch(API_BASE + "/api/posts?userId=" + encodeURIComponent(currentUser && currentUser.id || ""));
+    var response = await fetch(API_BASE + "/api/posts?userId=" + encodeURIComponent(currentUser && currentUser.id || "") + "&_=" + Date.now(), { cache: "no-store" });
     if (!response.ok) return;
     var remotePosts = await response.json();
     if (!Array.isArray(remotePosts)) return;
@@ -564,7 +588,7 @@ async function loadRegistrations() {
 
 async function loadWorkflowPosts() {
   try {
-    var response = await fetch(API_BASE + "/api/posts?workflow=1&userId=" + encodeURIComponent(currentUser && currentUser.id || ""));
+    var response = await fetch(API_BASE + "/api/posts?workflow=1&userId=" + encodeURIComponent(currentUser && currentUser.id || "") + "&_=" + Date.now(), { cache: "no-store" });
     if (!response.ok) {
       var errorBody = await response.json().catch(function () { return {}; });
       throw new Error(errorBody.error || "Workflow posts could not be loaded.");
@@ -598,6 +622,32 @@ async function loadUsers() {
   }
 }
 
+async function loadDepartments() {
+  try {
+    var response = await fetch(API_BASE + "/api/departments", { cache: "no-store" });
+    if (!response.ok) return;
+    var rows = await response.json();
+    window.adminDepartments = Array.isArray(rows) ? rows : [];
+  } catch (error) {
+    window.adminDepartments = [];
+    console.warn("Departments API unavailable.", error);
+  }
+}
+
+async function loadActivity() {
+  try {
+    var response = await fetch(API_BASE + "/api/activity", { cache: "no-store" });
+    if (!response.ok) return;
+    var rows = await response.json();
+    activity = Array.isArray(rows) ? rows.map(function (item) {
+      return { t: item.message || item.action_name, s: item.created_at ? new Date(item.created_at).toLocaleString() : "" };
+    }) : [];
+  } catch (error) {
+    activity = [];
+    console.warn("System activity API unavailable.", error);
+  }
+}
+
 async function loadAnalytics() {
   try {
     var response = await fetch(API_BASE + "/api/analytics?userId=" + encodeURIComponent(currentUser && currentUser.id || ""));
@@ -612,7 +662,7 @@ async function loadAnalytics() {
 
 function renderFaculty() {
   $("#fStatPending").textContent = String(countBy("pending")).padStart(2, "0");
-  $("#fStatApproved").textContent = String(countBy("approved") + countBy("scheduled")).padStart(2, "0");
+  $("#fStatApproved").textContent = String(countActiveBy("approved") + countActiveBy("scheduled")).padStart(2, "0");
   $("#fStatRejected").textContent = String(countBy("rejected")).padStart(2, "0");
 
   var pend = posts.filter(function (p) { return p.status === "pending"; });
@@ -636,15 +686,20 @@ function renderFaculty() {
 }
 
 function renderCoordinator() {
-  $("#cStatDrafts").textContent = String(countBy("draft")).padStart(2, "0");
-  $("#cStatPending").textContent = String(countBy("pending")).padStart(2, "0");
-  $("#cStatApproved").textContent = String(countBy("approved") + countBy("scheduled")).padStart(2, "0");
+  var mine = postsForCurrentCoordinator();
+  var ownDraftCount = mine.filter(function (p) { return p.status === "draft"; }).length;
+  var ownPendingCount = mine.filter(function (p) { return p.status === "pending"; }).length;
+  var ownApprovedCount = mine.filter(function (p) {
+    return (p.status === "approved" || p.status === "scheduled") && isCalendarEvent(p);
+  }).length;
+  var ownRejectedCount = mine.filter(function (p) { return p.status === "rejected"; }).length;
+  $("#cStatDrafts").textContent = String(ownDraftCount).padStart(2, "0");
+  $("#cStatPending").textContent = String(ownPendingCount).padStart(2, "0");
+  $("#cStatApproved").textContent = String(ownApprovedCount).padStart(2, "0");
   $("#cStatLikes").textContent = String(Number((analyticsData.summary || {}).total_likes || 0));
+  var rejectedNavCount = $("#cRejectedNavCount");
+  if (rejectedNavCount) rejectedNavCount.textContent = String(ownRejectedCount);
 
-  var mine = posts.filter(function (p) {
-    return (p.createdBy && currentUser && String(p.createdBy) === String(currentUser.id)) ||
-      (currentUser && p.author === currentUser.name);
-  });
   $("#cRecent").innerHTML = mine.slice(0, 5).map(function (p) {
     return '<div class="post-item"><div><div class="pi-title">' + esc(p.title) + "</div>" +
       '<div class="pi-meta">' + esc(p.type) + " · " + esc(p.date) + " · " + esc(p.venue) + "</div></div>" + badge(p.status) + "</div>";
@@ -667,7 +722,7 @@ function renderCoordinator() {
     return '<div class="post-item"><div><div class="pi-title">' + esc(p.title) + '</div><div class="pi-meta">Waiting for faculty approval · submitted ' + esc(p.date) + "</div></div>" + badge("pending") + "</div>";
   }).join("") || '<div class="empty">No posts awaiting approval.</div>';
 
-  var rej = posts.filter(function (p) { return p.status === "rejected"; });
+  var rej = mine.filter(function (p) { return p.status === "rejected"; });
   $("#cRejected").innerHTML = rej.map(function (p) {
     return '<div class="post-item"><div><div class="pi-title">' + esc(p.title) + '</div><div class="pi-meta">Reason: ' + esc(p.reason || "Not specified") + "</div></div>" +
       '<div class="pi-actions">' + badge("rejected") + '<button class="btn btn-primary btn-sm" onclick="editPost(' + p.id + ')">EDIT</button></div></div>';
@@ -685,6 +740,27 @@ function renderAdmin() {
     return '<li><span class="dot"></span><div>' + esc(a.t) + "<small>" + esc(a.s) + "</small></div></li>";
   }).join("");
 
+  var roleCounts = {
+    coordinators: users.filter(function (u) { return u.role === "Student Coordinator"; }).length,
+    faculty: users.filter(function (u) { return u.role === "Faculty"; }).length,
+    placement: users.filter(function (u) { return u.role === "Placement Staff"; }).length,
+    admins: users.filter(function (u) { return u.role === "Administrator" || u.role === "Admin"; }).length
+  };
+  var distributionTotal = roleCounts.coordinators + roleCounts.faculty + roleCounts.placement + roleCounts.admins;
+  [["Coordinators", "coordinators"], ["Faculty", "faculty"], ["Placement", "placement"], ["Admins", "admins"]].forEach(function (entry) {
+    var count = roleCounts[entry[1]];
+    $("#aDist" + entry[0]).textContent = String(count);
+    $("#aDist" + entry[0] + "Bar").style.width = (distributionTotal ? (count / distributionTotal * 100) : 0) + "%";
+  });
+  var departmentRows = (window.adminDepartments || []).map(function (department) {
+    var status = String(department.status || "").toLowerCase() === "active" ? "active" : "draft";
+    return "<tr><td><b>" + esc(department.department_name || department.department_code) + "</b></td><td>" +
+      esc(department.coordinators || 0) + "</td><td>" + esc(department.faculty_in_charge || "Not assigned") + "</td><td>" +
+      esc(department.posts || 0) + "</td><td><span class='badge " + status + "'>" +
+      (status === "active" ? "Active" : "Onboarding") + "</span></td></tr>";
+  }).join("");
+  if ($("#aDepartments")) $("#aDepartments").innerHTML = departmentRows || '<tr><td colspan="5" class="empty">No departments found.</td></tr>';
+
   renderUsers();
   renderAllPosts();
 }
@@ -692,7 +768,6 @@ function renderAdmin() {
 function renderUsers() {
   var q = ($("#userSearch") ? $("#userSearch").value : "").toLowerCase();
   var rows = users.filter(function (u) { return u.name.toLowerCase().indexOf(q) > -1 || u.role.toLowerCase().indexOf(q) > -1; });
-  rows = rows.filter(function (u) { return u.role === "Faculty" || u.role === "Student Coordinator"; });
   $("#aUsers").innerHTML = rows.map(function (u) {
     return "<tr><td><b>" + esc(u.name) + "</b><div class='pi-meta'>" + esc(u.email) + "</div></td><td>" + esc(u.role) + "</td><td>" + esc(u.dept) + "</td>" +
       "<td>" + (u.status === "Active" ? '<span class="badge active">🟢 Active</span>' : '<span class="badge draft">⚪ Inactive</span>') + "</td>" +
@@ -711,7 +786,9 @@ async function deleteUser(userId) {
     });
     var result = await response.json();
     if (!response.ok) throw new Error(result.error || "User could not be deleted.");
-    users = users.filter(function (item) { return String(item.id) !== String(userId); });
+    await loadUsers();
+    await loadDepartments();
+    await loadActivity();
     render();
     toast("User <b>" + esc(user.name) + "</b> deleted successfully.");
   } catch (error) {
@@ -748,9 +825,37 @@ function openReview(id) {
     "<b style='font-size:13px'>Caption</b><p style='margin:6px 0 0;font-size:14px;line-height:1.6'>" + esc(p.caption) + "</p>";
   $("#reviewModal").classList.add("open");
 }
-function closeReview() { $("#reviewModal").classList.remove("open"); }
+function closeReview() {
+  $("#reviewModal").classList.remove("open");
+  $("#rejectionReasonPanel").hidden = true;
+  $("#reviewDecisionFooter").style.display = "";
+  $("#reviewRejectionReason").value = "";
+}
 
-async function decide(status) {
+function openRejectReason() {
+  $("#rejectionReasonPanel").hidden = false;
+  $("#reviewDecisionFooter").style.display = "none";
+  $("#reviewRejectionReason").value = "";
+  $("#reviewRejectionReason").focus();
+}
+
+function cancelRejectReason() {
+  $("#rejectionReasonPanel").hidden = true;
+  $("#reviewDecisionFooter").style.display = "";
+  $("#reviewRejectionReason").value = "";
+}
+
+function confirmReject() {
+  var reason = $("#reviewRejectionReason").value.trim();
+  if (!reason) {
+    $("#reviewRejectionReason").focus();
+    toast("Enter a reason before rejecting this post.");
+    return;
+  }
+  decide("rejected", reason);
+}
+
+async function decide(status, reason) {
   if (decisionInFlight) return;
   decisionInFlight = true;
   var p = posts.find(function (x) { return x.id === reviewId; });
@@ -760,7 +865,7 @@ async function decide(status) {
   }
   p.status = status;
   p.approvalDecision = status;
-  if (status === "rejected") p.reason = "Needs revision as per faculty review.";
+  if (status === "rejected") p.reason = String(reason || "").trim();
   closeReview();
   render();
   try {
@@ -892,7 +997,7 @@ async function checkSimilarity() {
   button.querySelector(".ai-button-label").textContent = "Checking...";
   resultPanel.hidden = false;
   resultPanel.className = "similarity-result loading";
-  resultPanel.textContent = "Comparing this event with previous submissions...";
+  resultPanel.textContent = "Comparing this event with active calendar events...";
   try {
     var response = await fetch(API_BASE + "/api/similarity/check", {
       method: "POST",
@@ -913,7 +1018,7 @@ async function checkSimilarity() {
     var topMatch = data.matches && data.matches[0];
     if (!topMatch) {
       resultPanel.className = "similarity-result clear";
-      resultPanel.innerHTML = "<strong>AI similarity check complete</strong><span>No similar previous event was found.</span>";
+      resultPanel.innerHTML = "<strong>AI similarity check complete</strong><span>No similar active calendar event was found.</span>";
     } else {
       var percentage = Math.round(topMatch.similarity * 100);
       resultPanel.className = "similarity-result " + (data.duplicateDetected ? "warning" : "possible");
@@ -1032,16 +1137,27 @@ async function createUser(e) {
     var response = await fetch(API_BASE + "/api/users", {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({ name: name, email: email, password: password, role: $("#auRole").value, department: $("#auDept").value })
+      body: JSON.stringify({ name: name, email: email, password: password, role: $("#auRole").value, department: $("#auDept").value, adminUserId: currentUser && currentUser.id })
     });
     var result = await response.json();
     if (!response.ok) throw new Error(result.error || "User creation failed.");
+    await loadUsers();
+    if (result.userId && !users.some(function (user) { return String(user.id) === String(result.userId); })) {
+      users.unshift({
+        id: result.userId,
+        name: name,
+        email: email,
+        role: $("#auRole").value,
+        dept: $("#auDept").value,
+        status: "Active"
+      });
+    }
   } catch (error) {
     toast(error.message);
     return false;
   }
-  users.unshift({ name: name, email: email, role: $("#auRole").value, dept: $("#auDept").value, status: "Active" });
-  activity.unshift({ t: "New user \"" + name + "\" added by Admin", s: "Just now" });
+  await loadDepartments();
+  await loadActivity();
   $("#userForm").reset();
   closeAddUser();
   render();
@@ -1067,12 +1183,13 @@ function renderLoginEvents(target) {
   var wrap = $(target || "#loginEvents");
   if (!wrap) return;
   var list = posts.filter(function (p) {
-    return isCalendarEvent(p);
+    return isPublicEvent(p);
   });
   list.sort(function (a, b) { return postDate(a) - postDate(b); });
-  list = list.slice(0, 6);
   wrap.innerHTML = list.map(function (p) {
     var d = postDate(p);
+    var eventDay = d ? String(d.getDate()).padStart(2, "0") : "--";
+    var eventMonth = d ? MONTHS[d.getMonth()] : "TBD";
     var liked = hasUserLikedPost(p.id);
     var likeCount = getLikeCount(p.id);
     return '<article id="event-' + esc(p.id) + '" class="event-poster poster-' + posterClass(p.type) + '" style="border: 0; border-radius: 0; box-shadow: none; background: #ffffff; min-height: 205px;">' +
@@ -1080,8 +1197,8 @@ function renderLoginEvents(target) {
       (p.posterUrl ? '<a class="event-poster-link" href="' + esc(p.posterUrl) + '" target="_blank" rel="noopener" download="' + esc(p.title) + '"><img class="event-poster-image" src="' + esc(p.posterUrl) + '" alt="Open full poster for ' + esc(p.title) + '" /></a>' : '') +
       '<div class="poster-content" style="padding: 18px 16px; color: var(--ink); align-items: center; display: flex; gap: 16px;">' +
       '<div class="poster-date" style="border: 0; border-right: 1px solid #d9e2ea; color: #287ca9; padding-right: 15px; text-align: center; flex: 0 0 58px;">' +
-      '<b style="display:block;font-size:34px;line-height:1;">' + String(d.getDate()).padStart(2, "0") +
-      '</b><small style="font-size:13px;text-transform:uppercase;">' + MONTHS[d.getMonth()] + '</small></div><div><h4 style="margin:0 0 7px; color:#1d4260; font-size:20px;">' + esc(p.title) + '</h4><p style="margin:0; color:#637487; font-size:13px;">' +
+      '<b style="display:block;font-size:34px;line-height:1;">' + eventDay +
+      '</b><small style="font-size:13px;text-transform:uppercase;">' + eventMonth + '</small></div><div><h4 style="margin:0 0 7px; color:#1d4260; font-size:20px;">' + esc(p.title) + '</h4><p style="margin:0; color:#637487; font-size:13px;">' +
       esc(p.time) + " | " + esc(p.venue) + '</p></div></div>' +
       '<div class="poster-footer" style="padding: 9px 14px; border-top: 1px solid #d9e2ea; color: #3f91bd; font-size: 10px; letter-spacing: 1px; display:flex; justify-content:space-between; align-items:center;">' +
       '<span>KARE CSE</span>' +
@@ -1147,6 +1264,15 @@ function isRegistrationQr(value) {
   return /(register|registration|signup|sign-up|form|forms\.gle|google\.com\/forms|forms\.office\.com)/.test(text) || !/(join|group|community|channel|follow|social)/.test(text);
 }
 
+function waitForPosterImage(image) {
+  if (image.complete && image.naturalWidth > 0) return Promise.resolve();
+  if (image.complete && image.naturalWidth === 0) return Promise.reject(new Error("The event poster image is empty or could not be loaded."));
+  return new Promise(function (resolve, reject) {
+    image.onload = resolve;
+    image.onerror = function () { reject(new Error("The event poster could not be loaded for scanning.")); };
+  });
+}
+
 function scanPosterForQrs(image) {
   var maxDimension = 1800;
   var scale = Math.min(1, maxDimension / Math.max(image.naturalWidth, image.naturalHeight));
@@ -1193,7 +1319,8 @@ async function scanEventPoster() {
   }
   $("#scannerStatus").textContent = "Scanning poster...";
   try {
-    if (image.decode) await image.decode();
+    await waitForPosterImage(image);
+    if (image.decode) await image.decode().catch(function () {});
     var candidates = scanPosterForQrs(image);
     var registrationCodes = candidates.filter(isRegistrationQr);
     if (!registrationCodes.length) {
@@ -1221,7 +1348,10 @@ async function completeEventRegistration() {
     var response = await fetch(API_BASE + "/api/posts/" + encodeURIComponent(scannerPost.id) + "/registration", {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({ userId: currentUser.id })
+      body: JSON.stringify({
+        userId: currentUser.id,
+        registrationUrl: scannerPost.registrationUrl
+      })
     });
     var result = await response.json();
     if (!response.ok) throw new Error(result.error || "Registration could not be saved.");
@@ -1382,8 +1512,8 @@ function renderAnalytics() {
     }).join("");
   }
 
-  var top = publicPosts.slice(0, 4);
-  var rows = publicPosts.slice(0, 4).map(function (post) {
+  var top = publicPosts;
+  var rows = publicPosts.map(function (post) {
     return '<tr><td><b>' + esc(post.title) + '</b></td><td>' + esc(post.type) + '</td><td>' + Number(post.likes || 0) + '</td></tr>';
   }).join("") || '<tr><td colspan="3" class="empty">No likes yet.</td></tr>';
   var topTable = document.getElementById("analyticsTopPosts");
@@ -1498,47 +1628,27 @@ document.addEventListener("DOMContentLoaded", function () {
     renderLoginEvents();
   }());
   applyLandingLayoutOverride();
-  $("#loginTrigger").addEventListener("click", function () {
-    var fields = $("#loginFields");
-    var isOpen = fields.hidden;
-    fields.hidden = !isOpen;
-    $("#loginForm").classList.toggle("open", isOpen);
-    $("#loginPage").classList.toggle("login-open", isOpen);
-    $("#screen-login").classList.toggle("login-open", isOpen);
-    $("#screen-login").classList.remove("calendar-open");
-    $("#screen-login").style.background = isOpen ? "#ffffff" : "";
-    $("#screen-login").style.backgroundImage = isOpen ? "none" : "";
-    $("#loginPage").classList.remove("calendar-open");
-    $("#loginCalendar").hidden = true;
-    $("#calendarTrigger").setAttribute("aria-expanded", "false");
-    $("#loginTrigger").setAttribute("aria-expanded", String(isOpen));
-    if (isOpen) $("#loginId").focus();
-  });
-  $("#calendarTrigger").addEventListener("click", function () {
-    var calendar = $("#loginCalendar");
-    var isOpen = calendar.hidden;
-    calendar.hidden = !isOpen;
-    $("#loginPage").classList.toggle("calendar-open", isOpen);
-    $("#screen-login").classList.toggle("calendar-open", isOpen);
-    $("#screen-login").classList.remove("login-open");
-    $("#screen-login").style.background = isOpen ? "#ffffff" : "";
-    $("#screen-login").style.backgroundImage = isOpen ? "none" : "";
-    $("#loginPage").classList.remove("login-open");
-    $("#loginFields").hidden = true;
-    $("#loginForm").classList.remove("open");
-    $("#loginTrigger").setAttribute("aria-expanded", "false");
-    $("#calendarTrigger").setAttribute("aria-expanded", String(isOpen));
-  });
-  $("#calendarClose").addEventListener("click", function () {
-    $("#loginCalendar").hidden = true;
-    $("#loginPage").classList.remove("calendar-open");
-    $("#screen-login").classList.remove("calendar-open");
-    $("#screen-login").style.background = "";
-    $("#screen-login").style.backgroundImage = "";
-    $("#calendarTrigger").setAttribute("aria-expanded", "false");
-  });
+  var loginTrigger = $("#loginTrigger");
+  if (loginTrigger) {
+    loginTrigger.addEventListener("click", function () {
+      var fields = $("#loginFields");
+      var isOpen = fields.hidden;
+      fields.hidden = !isOpen;
+      $("#loginForm").classList.toggle("open", isOpen);
+      $("#loginPage").classList.toggle("login-open", isOpen);
+      $("#screen-login").classList.toggle("login-open", isOpen);
+      if (isOpen) $("#loginId").focus();
+    });
+  }
+  var calendarTrigger = $("#calendarTrigger");
+  if (calendarTrigger) {
+    calendarTrigger.addEventListener("click", function () {});
+  }
+  var calendarClose = $("#calendarClose");
+  if (calendarClose) calendarClose.addEventListener("click", function () {});
   $("#loginForm").addEventListener("submit", doLogin);
-  $("#registerTrigger").addEventListener("click", openRegistration);
+  var registerTrigger = $("#registerTrigger");
+  if (registerTrigger) registerTrigger.addEventListener("click", openRegistration);
   $("#registerClose").addEventListener("click", closeRegistration);
   $("#registerForm").addEventListener("submit", registerGeneral);
   $("#connectGoogleCalendarButton").addEventListener("click", connectGoogleCalendar);
